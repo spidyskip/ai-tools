@@ -94,6 +94,8 @@ plugins/
 Names use lowercase letters, digits, and single hyphens, with a maximum of
 64 characters. Existing directories and registrations are never overwritten.
 The existing marketplace must pass validation before scaffolding.
+Generated source paths are relative to `metadata.pluginRoot` when configured,
+or to the repository root otherwise.
 
 Edit the generated manifest, README, and example skill. Keep the plugin's
 description and version synchronized with its marketplace entry.
@@ -108,8 +110,8 @@ Checks this repository's template convention:
 
 - Valid marketplace JSON with a name, owner name, and plugins array.
 - Every directory directly under `plugins/` is registered exactly once.
-- Plugin entries use `./plugins/<name>` or `plugins/<name>`, relative to
-  the repository root.
+- Plugin sources are relative to `metadata.pluginRoot` when configured,
+  or to the repository root otherwise. Each must resolve to `plugins/<name>`.
 - Each plugin has a manifest with non-empty name, description, and
   version fields matching its marketplace entry, and a non-empty README.
 - Scaffolded plugins use a root `plugin.json` with the Agent Plugins 1.0.0
@@ -123,8 +125,19 @@ Checks this repository's template convention:
 
 This is a structure check, not a full JSON Schema or skill-content validator.
 An empty marketplace is valid when no plugins exist. These scripts support
-local plugins under `plugins/`; `metadata.pluginRoot` must be `./plugins`
-or omitted. Symlinked plugin directories and skill entries
+local plugins under `plugins/`. Supported source conventions are:
+
+| `metadata.pluginRoot` | Plugin `source` |
+| --- | --- |
+| `./plugins` (current configuration) | `./<name>` |
+| Omitted, `.`, or `./` | `./plugins/<name>` |
+
+Combining `pluginRoot: "./plugins"` with `source: "./plugins/<name>"`
+prefixes the directory twice, producing `plugins/plugins/<name>` and a
+"Plugin source directory not found" error. Refresh the marketplace after
+publishing a catalog fix to replace cached metadata.
+
+Symlinked plugin directories and skill entries
 are rejected. Existing skill content and files such as `plugins/external.json`
 are untouched.
 

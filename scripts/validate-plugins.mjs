@@ -8,6 +8,10 @@ export function validatePluginName(name) {
   }
 }
 
+export function getPluginSource(catalog, name) {
+  return catalog.metadata?.pluginRoot === './plugins' ? `./${name}` : `./plugins/${name}`;
+}
+
 function requireText(path) {
   const text = readFileSync(path, 'utf8');
   if (!text.trim()) {
@@ -74,8 +78,9 @@ export function validateMarketplace(root = process.cwd()) {
   if (!Array.isArray(catalog.plugins)) {
     throw new Error(`${catalogPath}: plugins must be an array.`);
   }
-  if (catalog.metadata?.pluginRoot !== undefined && catalog.metadata.pluginRoot !== './plugins') {
-    throw new Error(`${catalogPath}: these scripts require metadata.pluginRoot to be ./plugins or omitted.`);
+  const pluginRoot = catalog.metadata?.pluginRoot;
+  if (![undefined, '.', './', './plugins'].includes(pluginRoot)) {
+    throw new Error(`${catalogPath}: metadata.pluginRoot must be ./plugins, ., ./, or omitted.`);
   }
 
   const registered = new Map();
@@ -84,8 +89,9 @@ export function validateMarketplace(root = process.cwd()) {
     if (registered.has(entry.name)) {
       throw new Error(`Duplicate plugin name: ${entry.name}.`);
     }
-    if (entry.source !== `./plugins/${entry.name}` && entry.source !== `plugins/${entry.name}`) {
-      throw new Error(`${entry.name}: source must be ./plugins/${entry.name}. Only local plugins are supported.`);
+    const expectedSource = getPluginSource(catalog, entry.name);
+    if (entry.source !== expectedSource && entry.source !== expectedSource.slice(2)) {
+      throw new Error(`${entry.name}: source must be ${expectedSource} for the configured metadata.pluginRoot.`);
     }
     registered.set(entry.name, entry);
   }

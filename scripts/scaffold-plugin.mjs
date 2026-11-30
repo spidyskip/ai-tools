@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { validateMarketplace, validatePluginName } from './validate-plugins.mjs';
+import { getPluginSource, validateMarketplace, validatePluginName } from './validate-plugins.mjs';
 
 try {
   if (process.argv.length !== 3) {
@@ -35,7 +35,7 @@ try {
     name,
     description: manifest.description,
     version: manifest.version,
-    source: `./plugins/${name}`,
+    source: getPluginSource(catalog, name),
   });
   writeFileSync(join(process.cwd(), '.github', 'plugin', 'marketplace.json'),
     `${JSON.stringify(catalog, null, 2)}\n`);

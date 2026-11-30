@@ -18,7 +18,7 @@ function fixture(t) {
   saveCatalog(root, {
     name: 'test-marketplace',
     owner: { name: 'test-owner' },
-    metadata: { pluginRoot: './plugins', description: 'Keep this metadata' },
+    metadata: { description: 'Keep this metadata' },
     plugins: [],
   });
   return root;
@@ -43,7 +43,7 @@ function createPlugin(root) {
   assert.equal(result.status, 0, result.stderr);
 }
 
-function createBundle(root) {
+function createBundle(root, source = './plugins/frontend-toolkit') {
   const manifest = {
     name: 'frontend-toolkit',
     description: 'Shared frontend skills.',
@@ -64,7 +64,7 @@ function createBundle(root) {
     name: manifest.name,
     description: manifest.description,
     version: manifest.version,
-    source: './plugins/frontend-toolkit',
+    source,
   });
   saveCatalog(root, data);
   return manifest;
@@ -217,6 +217,45 @@ test('scaffolds a regular plugin alongside a shared-skill bundle', (t) => {
   createBundle(root);
   createPlugin(root);
   assert.equal(catalog(root).plugins.length, 2);
+  const result = run(validate, root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('uses pluginRoot for both shared bundles and newly scaffolded plugin sources', (t) => {
+  const root = fixture(t);
+  const data = catalog(root);
+  data.metadata.pluginRoot = './plugins';
+  saveCatalog(root, data);
+  createBundle(root, './frontend-toolkit');
+  createPlugin(root);
+  assert.deepEqual(catalog(root).plugins.map((plugin) => plugin.source),
+    ['./frontend-toolkit', './my-tools']);
+  const result = run(validate, root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('rejects pluginRoot that would prefix repository-relative sources twice', (t) => {
+  const root = fixture(t);
+  createBundle(root);
+  const data = catalog(root);
+  data.metadata.pluginRoot = './plugins';
+  saveCatalog(root, data);
+  const validation = run(validate, root);
+  assert.equal(validation.status, 1);
+  assert.match(validation.stderr, /pluginRoot/);
+  const scaffolding = run(scaffold, root, 'my-tools');
+  assert.equal(scaffolding.status, 1);
+  assert.match(scaffolding.stderr, /pluginRoot/);
+  assert.equal(catalog(root).plugins.length, 1);
+});
+
+test('accepts an explicit repository-root pluginRoot without duplicating plugin paths', (t) => {
+  const root = fixture(t);
+  const data = catalog(root);
+  data.metadata.pluginRoot = './';
+  saveCatalog(root, data);
+  createBundle(root);
+  createPlugin(root);
   const result = run(validate, root);
   assert.equal(result.status, 0, result.stderr);
 });
