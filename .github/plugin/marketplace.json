@@ -1,0 +1,14 @@
+{
+  "name": "spidyskip-marketplace",
+  "owner": {
+    "name": "spidyskip",
+    "email": ""
+  },
+  "metadata": {
+    "description": "Personal Marketplace",
+    "version": "1.0.0",
+    "pluginRoot": "./plugins"
+  },
+  "plugins": [
+  ]
+}

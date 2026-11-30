@@ -1,0 +1,27 @@
+name: Validate plugins
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Setup repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+
+      - name: Validation
+        run: node scripts/validate-plugins.mjs
+
+      - name: Test scripts
+        run: node --test scripts/plugins.test.mjs
