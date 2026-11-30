@@ -12,7 +12,7 @@ try {
   if (existsSync(pluginRoot)) {
     throw new Error(`${name} already exists. Refusing to overwrite it.`);
   }
-  const catalog = validateMarketplace();
+  const catalog = validateMarketplace(process.cwd(), { sourceSkills: true });
   if (catalog.plugins.some((plugin) => plugin.name === name)) {
     throw new Error(`${name} is already registered.`);
   }

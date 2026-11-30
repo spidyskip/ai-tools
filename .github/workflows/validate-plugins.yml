@@ -21,7 +21,7 @@ jobs:
           node-version: '24'
 
       - name: Validation
-        run: node scripts/validate-plugins.mjs
+        run: node scripts/validate-plugins.mjs --source
 
       - name: Test scripts
         run: node --test scripts/plugins.test.mjs

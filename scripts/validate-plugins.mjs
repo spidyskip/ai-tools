@@ -43,26 +43,41 @@ function validateManifest(pluginRoot, entry, manifestPath) {
   return manifest;
 }
 
-function validateSharedSkills(root, pluginRoot, entry, manifest) {
+function validateBundleSkills(root, pluginRoot, entry, manifest, sourceSkills) {
   if (manifest.$schema !== undefined) {
     throw new Error(`${entry.name}: custom skill paths require a Copilot-format manifest without $schema.`);
   }
   if (!Array.isArray(manifest.skills) || manifest.skills.length === 0) {
     throw new Error(`${entry.name}: skills must be a non-empty array of skill directory paths.`);
   }
-  if (!lstatSync(join(root, 'skills')).isDirectory()) {
-    throw new Error(`${entry.name}: skills/ must be a directory, not a symbolic link or file.`);
-  }
   const seen = new Set();
+  const validatedRoots = new Set();
   for (const skillPath of manifest.skills) {
-    if (typeof skillPath !== 'string' || !/^\.\.\/\.\.\/skills\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(skillPath)) {
-      throw new Error(`${entry.name}: each skill path must use ../../skills/<name> relative to the plugin root.`);
+    const isSharedSkill = typeof skillPath === 'string'
+      && /^\.\.\/\.\.\/skills\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(skillPath);
+    const isLocalSkill = typeof skillPath === 'string'
+      && /^\.\/skills\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(skillPath);
+    if (!isSharedSkill && !isLocalSkill) {
+      throw new Error(`${entry.name}: each skill path must use ../../skills/<name> or ./skills/<name>.`);
     }
-    const directory = join(pluginRoot, skillPath);
+
+    const useSharedSource = isSharedSkill
+      || (sourceSkills && isLocalSkill && existsSync(join(root, skillPath)));
+    const skillsRoot = join(useSharedSource ? root : pluginRoot, 'skills');
+    if (!validatedRoots.has(skillsRoot)) {
+      const directory = lstatSync(skillsRoot);
+      if (!directory.isDirectory() || directory.isSymbolicLink()) {
+        throw new Error(`${entry.name}: ${skillsRoot} must be a directory, not a symbolic link or file.`);
+      }
+      validatedRoots.add(skillsRoot);
+    }
+
+    const directory = join(isLocalSkill && useSharedSource ? root : pluginRoot, skillPath);
     if (seen.has(directory)) {
       throw new Error(`${entry.name}: duplicate skill path ${skillPath}.`);
     }
-    if (!lstatSync(directory).isDirectory()) {
+    const skillDirectory = lstatSync(directory);
+    if (!skillDirectory.isDirectory() || skillDirectory.isSymbolicLink()) {
       throw new Error(`${entry.name}: ${skillPath} must be a directory, not a symbolic link or file.`);
     }
     requireText(join(directory, 'SKILL.md'));
@@ -70,7 +85,7 @@ function validateSharedSkills(root, pluginRoot, entry, manifest) {
   }
 }
 
-export function validateMarketplace(root = process.cwd()) {
+export function validateMarketplace(root = process.cwd(), { sourceSkills = false } = {}) {
   const catalogPath = join(root, '.github', 'plugin', 'marketplace.json');
   const catalog = JSON.parse(requireText(catalogPath));
   requireField(catalog, 'name', catalogPath);
@@ -119,8 +134,8 @@ export function validateMarketplace(root = process.cwd()) {
     const usesSharedSkills = existsSync(sharedManifestPath);
     const manifestPath = usesSharedSkills ? sharedManifestPath : join(pluginRoot, 'plugin.json');
     const manifest = validateManifest(pluginRoot, entry, manifestPath);
-    if (usesSharedSkills) {
-      validateSharedSkills(root, pluginRoot, entry, manifest);
+    if (usesSharedSkills || (manifest.$schema === undefined && manifest.skills !== undefined)) {
+      validateBundleSkills(root, pluginRoot, entry, manifest, sourceSkills);
       found.add(name);
       continue;
     }
@@ -154,10 +169,10 @@ export function validateMarketplace(root = process.cwd()) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    if (process.argv.length !== 2) {
-      throw new Error('Usage: node scripts/validate-plugins.mjs');
+    if (process.argv.length !== 2 && !(process.argv.length === 3 && process.argv[2] === '--source')) {
+      throw new Error('Usage: node scripts/validate-plugins.mjs [--source]');
     }
-    const catalog = validateMarketplace();
+    const catalog = validateMarketplace(process.cwd(), { sourceSkills: process.argv[2] === '--source' });
     console.log(`Validated ${catalog.plugins.length} plugin(s).`);
   } catch (error) {
     console.error(`Validation failed: ${error.message}`);

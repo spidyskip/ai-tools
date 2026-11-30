@@ -14,9 +14,9 @@ PowerShell and Git Bash. Git Bash strips unquoted backslashes.
 Keep one row per plugin, updating its version, features, and skills as the
 marketplace changes.
 
-Skills are referenced, not copied; this bundle requires the full repository
-checkout. The tested Copilot CLI does not discover its `.github/plugin.json`
-manifest. See the [plugin README](plugins/frontend-toolkit/README.md) for details.
+`main` contains the source skills at the repository root, without copies inside
+the frontend toolkit plugin. The generated `marketplace` branch contains the
+installable bundles. See [Publishing](#publishing) for how they are built.
 
 ## Installation
 
@@ -55,22 +55,89 @@ repositories, authenticate with `gh auth login` using an account with access.
 
 ### Plugin bundles
 
-Plugin bundles use Copilot's plugin manager instead. After the catalog is
-published and the bundle has a client-compatible layout, the standard
-marketplace installation commands are:
+Install plugin bundles from the **`marketplace` branch**, not `main`.
+After the first successful publishing run, configure this marketplace in
+VS Code's user settings:
+
+```json
+{
+  "chat.plugins.marketplaces": [
+    "spidyskip/plugins-marketplace#marketplace"
+  ]
+}
+```
+
+Preserve any other configured marketplaces. Open **Chat: Open Customizations**,
+browse the marketplace, and install `frontend-toolkit`. If the marketplace was
+previously registered from `main`, replace that source and refresh it before
+reinstalling the plugin. Start a fresh session to load its skills.
+
+For Copilot CLI, you can register a local checkout of the generated branch:
 
 ```powershell
-copilot plugin marketplace add spidyskip/plugins-marketplace
+git clone --branch marketplace --single-branch https://github.com/spidyskip/plugins-marketplace.git plugin-marketplace-install
+copilot plugin marketplace add ".\plugin-marketplace-install"
 copilot plugin install frontend-toolkit@spidyskip-marketplace
 ```
 
-**Current limitation:** the tested CLI does not load this bundle's
-`.github/plugin.json` manifest, and a plugin-directory-only installation
-would omit its referenced repository-level skills. Use the individual
-skill installation commands above for now.
+Update that checkout with `git pull` before refreshing the local marketplace.
 
 References: [Skills CLI](https://github.com/vercel-labs/skills#install-a-skill)
 and [gh skill install](https://cli.github.com/manual/gh_skill_install).
+VS Code supports branch selection with the
+[`owner/repo#ref` marketplace format](https://code.visualstudio.com/docs/agents/reference/agent-plugin-reference#_marketplace-source-formats).
+
+## Publishing
+
+The separate [Publish marketplace](.github/workflows/publish-marketplace.yml)
+workflow runs on pushes to `main`. It copies the skills declared in each
+plugin's manifest and publishes the resulting snapshot to `marketplace`.
+
+Manifest paths are **`./skills/<name>` on both branches**. For example:
+
+```text
+plugin.json entry: ./skills/payload
+copy from main:   skills/payload/
+copy destination: plugins/frontend-toolkit/skills/payload/
+```
+
+The workflow does not rewrite, move, or replace manifests. It copies complete
+selected skill directories, including supporting files, without bundling
+unselected skills. If a selected skill is absent from the shared `skills/`
+folder, it emits a warning and keeps the existing plugin-local skill unchanged.
+This allows private skills to live only inside a plugin. A skill missing or
+invalid in both locations still fails validation. When a shared source exists,
+it is copied as before.
+
+Scaffolded plugins that already contain their own skills are left unchanged.
+Nested `.git` metadata is excluded; symbolic links inside selected skills fail
+the copy.
+
+The published tree is built fresh from `main`, so removed plugins and deselected
+copies disappear. The canonical root `skills/` tree remains on both branches.
+Git LFS content is fetched before copying.
+
+Edit source skills and plugin selections **only on `main`**. Do not edit
+`marketplace` manually: it is generated and its tree is replaced on each publish.
+Publishing is serialized; stale main snapshots are skipped, and non-fast-forward
+pushes fail instead of force-pushing. Identical snapshots do not create extra
+commits. Pull requests and other branches never trigger this workflow.
+
+Only the publishing workflow has `contents: write`, using the checkout's
+`GITHUB_TOKEN`; no new secrets are required. Repository rules must allow that
+token to create and update `marketplace`. The token's pushes do not trigger
+another workflow run.
+
+For local packaging checks, run the builder **only in a disposable checkout**:
+
+```powershell
+node ".\scripts\build-marketplace.mjs"
+```
+
+It only adds skill copies to that checkout; it does not change manifests or
+push anything.
+`publish-marketplace.mjs` is intended for CI: it requires a clean checkout of
+the current `origin/main`, generates the bundle, and pushes only `marketplace`.
 
 ## Scaffold a plugin
 
@@ -103,7 +170,7 @@ description and version synchronized with its marketplace entry.
 ## Validate
 
 ```powershell
-node ".\scripts\validate-plugins.mjs"
+node ".\scripts\validate-plugins.mjs" --source
 ```
 
 Checks this repository's template convention:
@@ -117,10 +184,14 @@ Checks this repository's template convention:
 - Scaffolded plugins use a root `plugin.json` with the Agent Plugins 1.0.0
   schema, a name matching their directory, and at least one skill directory.
   Every directory directly under its `skills/` has a non-empty `SKILL.md`.
-- Shared-skill bundles use `.github/plugin.json` without `$schema` and a
-  non-empty `skills` array. Every reference must use `../../skills/<name>`
-  to point directly inside the repository's `skills/` directory, without
-  duplicates or directory symlinks, and contain a non-empty `SKILL.md`.
+- Bundle manifests use `.github/plugin.json` without `$schema` and a non-empty
+  `skills` array containing `./skills/<name>` paths. With `--source`, those
+  declarations are checked against the canonical repository `skills/` tree
+  when the shared skill exists, or against the plugin-local directory otherwise.
+  Without `--source`, the validator requires the copies inside each plugin.
+  Each selected skill must contain a non-empty `SKILL.md`, without duplicate
+  paths or directory symlinks. Legacy `../../skills/<name>` references remain
+  supported by validation, but the copying workflow requires `./skills/<name>`.
   Unselected skills are not validated.
 
 This is a structure check, not a full JSON Schema or skill-content validator.
@@ -143,7 +214,9 @@ are untouched.
 
 Validation errors are printed to stderr with exit code 1.
 [GitHub Actions](.github/workflows/validate-plugins.yml) runs validation and
-the script tests on pushes, pull requests, and manual dispatch.
+the script tests on pushes, pull requests, and manual dispatch. This workflow
+does not publish; [publishing](.github/workflows/publish-marketplace.yml) is
+independent and runs only on pushes to `main`.
 
 ## Test the scripts
 
@@ -151,4 +224,5 @@ the script tests on pushes, pull requests, and manual dispatch.
 node --test ".\scripts\plugins.test.mjs"
 ```
 
-Tests create temporary marketplaces and remove them afterward.
+Tests create temporary marketplaces and local Git remotes, then remove them.
+They never publish to GitHub.

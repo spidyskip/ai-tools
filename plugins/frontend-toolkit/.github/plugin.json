@@ -12,9 +12,9 @@
     "cms"
   ],
   "skills": [
-    "../../skills/Agentic-SEO-Skill",
-    "../../skills/iconify-skill",
-    "../../skills/impeccable",
-    "../../skills/payload"
+    "./skills/Agentic-SEO-Skill",
+    "./skills/iconify-skill",
+    "./skills/impeccable",
+    "./skills/payload"
   ]
 }

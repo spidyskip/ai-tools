@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,6 +8,8 @@ import test from 'node:test';
 
 const scaffold = fileURLToPath(new URL('./scaffold-plugin.mjs', import.meta.url));
 const validate = fileURLToPath(new URL('./validate-plugins.mjs', import.meta.url));
+const build = fileURLToPath(new URL('./build-marketplace.mjs', import.meta.url));
+const publish = fileURLToPath(new URL('./publish-marketplace.mjs', import.meta.url));
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'plugin-marketplace-test-'));
@@ -68,6 +70,49 @@ function createBundle(root, source = './plugins/frontend-toolkit') {
   });
   saveCatalog(root, data);
   return manifest;
+}
+
+function createDeclaredBundle(root) {
+  const manifest = createBundle(root);
+  manifest.skills = ['./skills/shared-one', './skills/shared-two'];
+  writeFileSync(join(root, 'plugins', 'frontend-toolkit', '.github', 'plugin.json'),
+    JSON.stringify(manifest));
+  return manifest;
+}
+
+function git(root, ...args) {
+  const repository = existsSync(join(root, 'HEAD')) && existsSync(join(root, 'objects'))
+    ? ['--git-dir', root] : [];
+  const result = spawnSync('git', ['-c', 'user.name=Marketplace Test',
+    '-c', 'user.email=marketplace-test@example.invalid', '-c', 'commit.gpgsign=false',
+    ...repository, ...args],
+  { cwd: root, encoding: 'utf8' });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout.trim();
+}
+
+function publishingFixture(t) {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  git(root, 'init', '--initial-branch=main');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-m', 'Initial source tree');
+  const remote = mkdtempSync(join(tmpdir(), 'marketplace-remote-'));
+  t.after(() => rmSync(remote, { recursive: true, force: true }));
+  git(remote, 'init', '--bare', '--initial-branch=main');
+  git(root, 'remote', 'add', 'origin', remote);
+  git(root, 'push', 'origin', 'main');
+
+  const checkout = () => {
+    const directory = mkdtempSync(join(tmpdir(), 'marketplace-publish-'));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    git(directory, 'clone', '--branch', 'main', remote, '.');
+    git(directory, 'config', 'user.name', 'Marketplace Test');
+    git(directory, 'config', 'user.email', 'marketplace-test@example.invalid');
+    return directory;
+  };
+  return { root, remote, checkout };
 }
 
 test('scaffolds a usable template, registers it, and preserves existing content', (t) => {
@@ -210,6 +255,253 @@ test('validates a plugin bundle referencing repository skills without requiring 
   const result = run(validate, root);
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(catalog(root).plugins.map((plugin) => plugin.source), ['./plugins/frontend-toolkit']);
+});
+
+test('copies declared skills without modifying or relocating plugin.json', (t) => {
+  const root = fixture(t);
+  createPlugin(root);
+  createDeclaredBundle(root);
+  const pluginRoot = join(root, 'plugins', 'frontend-toolkit');
+  const manifestPath = join(pluginRoot, '.github', 'plugin.json');
+  const manifestBefore = readFileSync(manifestPath, 'utf8');
+  const sourceSkill = join(root, 'skills', 'shared-one');
+  mkdirSync(join(sourceSkill, 'scripts'));
+  writeFileSync(join(sourceSkill, 'scripts', 'helper.bin'), Buffer.from([0, 1, 128, 255]));
+  writeFileSync(join(sourceSkill, '.gitattributes'), '*.bin binary\n');
+  mkdirSync(join(sourceSkill, '.git'));
+  writeFileSync(join(sourceSkill, '.git', 'config'), 'local metadata');
+  mkdirSync(join(root, 'skills', 'unselected'));
+
+  const result = run(build, root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readFileSync(manifestPath, 'utf8'), manifestBefore);
+  assert.equal(existsSync(join(pluginRoot, 'plugin.json')), false);
+  assert.deepEqual(readFileSync(join(pluginRoot, 'skills', 'shared-one', 'scripts', 'helper.bin')),
+    Buffer.from([0, 1, 128, 255]));
+  assert.equal(readFileSync(join(pluginRoot, 'skills', 'shared-one', '.gitattributes'), 'utf8'),
+    '*.bin binary\n');
+  assert.equal(existsSync(join(pluginRoot, 'skills', 'shared-one', '.git')), false);
+  assert.equal(existsSync(join(pluginRoot, 'skills', 'unselected')), false);
+  assert.equal(readFileSync(join(sourceSkill, '.git', 'config'), 'utf8'), 'local metadata');
+  assert.equal(existsSync(join(root, 'plugins', 'my-tools', 'skills', 'example', 'SKILL.md')), true);
+  assert.equal(run(validate, root).status, 0);
+
+  const repeat = run(build, root);
+  assert.equal(repeat.status, 0, repeat.stderr);
+  assert.equal(readFileSync(manifestPath, 'utf8'), manifestBefore);
+});
+
+test('warns and preserves a plugin-only skill while copying declared shared skills', (t) => {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  rmSync(join(root, 'skills', 'shared-two'), { recursive: true });
+  const localSkill = join(root, 'plugins', 'frontend-toolkit', 'skills', 'shared-two');
+  mkdirSync(localSkill, { recursive: true });
+  writeFileSync(join(localSkill, 'SKILL.md'), '# Plugin-only skill\n');
+  writeFileSync(join(localSkill, 'private.bin'), Buffer.from([0, 128, 255]));
+
+  const validation = run(validate, root, '--source');
+  assert.equal(validation.status, 0, validation.stderr);
+  const result = run(build, root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /warning.*shared-two.*keeping plugin-local skill/i);
+  assert.equal(readFileSync(join(localSkill, 'SKILL.md'), 'utf8'), '# Plugin-only skill\n');
+  assert.deepEqual(readFileSync(join(localSkill, 'private.bin')), Buffer.from([0, 128, 255]));
+  assert.equal(existsSync(join(root, 'plugins', 'frontend-toolkit', 'skills', 'shared-one', 'SKILL.md')), true);
+  assert.equal(existsSync(join(root, 'skills', 'shared-two')), false);
+
+  rmSync(join(localSkill, 'SKILL.md'));
+  const invalid = run(build, root);
+  assert.equal(invalid.status, 1);
+  assert.match(invalid.stderr, /shared-two.*SKILL\.md/);
+});
+
+test('supports plugins containing only private skills without a shared skills folder', (t) => {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  rmSync(join(root, 'skills'), { recursive: true });
+  for (const name of ['shared-one', 'shared-two']) {
+    const directory = join(root, 'plugins', 'frontend-toolkit', 'skills', name);
+    mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, 'SKILL.md'), `# Private ${name}\n`);
+  }
+  createPlugin(root);
+  const result = run(build, root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /warning.*shared-one/i);
+  assert.match(result.stderr, /warning.*shared-two/i);
+  assert.equal(existsSync(join(root, 'skills')), false);
+  assert.equal(run(validate, root).status, 0);
+});
+
+test('fails a build before changing manifests when a referenced skill is missing', (t) => {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  rmSync(join(root, 'skills', 'shared-two', 'SKILL.md'));
+  const path = join(root, 'plugins', 'frontend-toolkit', '.github', 'plugin.json');
+  const before = readFileSync(path, 'utf8');
+  const result = run(build, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /shared-two.*SKILL\.md/);
+  assert.equal(readFileSync(path, 'utf8'), before);
+  assert.equal(existsSync(join(root, 'plugins', 'frontend-toolkit', 'skills')), false);
+});
+
+test('rejects symlinked supporting assets instead of shipping external files', (t) => {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  symlinkSync(join(root, 'skills', 'shared-two'),
+    join(root, 'skills', 'shared-one', 'external'), 'junction');
+  const result = run(build, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /symbolic link/i);
+});
+
+test('validates declared source skills before plugin-local copies exist', (t) => {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  let result = run(validate, root, '--source');
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(root, 'plugins', 'frontend-toolkit', 'skills')), false);
+  createPlugin(root);
+  result = run(validate, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /skills/);
+  rmSync(join(root, 'skills', 'shared-two', 'SKILL.md'));
+  result = run(validate, root, '--source');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /shared-two.*SKILL\.md/);
+});
+
+test('publishes marketplace snapshots without changing main or rewriting branch history', (t) => {
+  const { root, remote, checkout } = publishingFixture(t);
+  const sourceHead = git(root, 'rev-parse', 'HEAD');
+  let result = run(publish, checkout());
+  assert.equal(result.status, 0, result.stderr);
+  const first = git(remote, 'rev-parse', 'refs/heads/marketplace');
+  assert.equal(git(remote, 'rev-parse', 'refs/heads/main'), sourceHead);
+  const publishedText = git(remote, 'show', 'marketplace:plugins/frontend-toolkit/.github/plugin.json');
+  const publishedManifest = JSON.parse(publishedText);
+  assert.deepEqual(publishedManifest.skills, ['./skills/shared-one', './skills/shared-two']);
+  assert.equal(publishedText, git(root, 'show', 'HEAD:plugins/frontend-toolkit/.github/plugin.json'));
+  assert.doesNotMatch(git(remote, 'ls-tree', '-r', '--name-only', 'marketplace',
+    'plugins/frontend-toolkit'), /^plugins\/frontend-toolkit\/plugin\.json$/m);
+  assert.match(git(remote, 'show',
+    'marketplace:plugins/frontend-toolkit/skills/shared-two/SKILL.md'), /shared-two/);
+  assert.match(git(root, 'show', 'HEAD:plugins/frontend-toolkit/.github/plugin.json'),
+    /\.\/skills\/shared-one/);
+  assert.equal(existsSync(join(root, 'plugins', 'frontend-toolkit', 'skills')), false);
+
+  result = run(publish, checkout());
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /unchanged/i);
+  assert.equal(git(remote, 'rev-parse', 'refs/heads/marketplace'), first);
+
+  const sourcePath = join(root, 'plugins', 'frontend-toolkit', '.github', 'plugin.json');
+  const manifest = JSON.parse(readFileSync(sourcePath, 'utf8'));
+  manifest.skills = ['./skills/shared-one'];
+  writeFileSync(sourcePath, JSON.stringify(manifest));
+  writeFileSync(join(root, 'skills', 'shared-one', 'SKILL.md'), '# Updated skill\n');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-m', 'Change selected skills');
+  git(root, 'push', 'origin', 'main');
+  result = run(publish, checkout());
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(git(remote, 'rev-parse', 'marketplace^'), first);
+  assert.equal(git(remote, 'show',
+    'marketplace:plugins/frontend-toolkit/skills/shared-one/SKILL.md'), '# Updated skill');
+  const files = git(remote, 'ls-tree', '-r', '--name-only', 'marketplace',
+    'plugins/frontend-toolkit/skills');
+  assert.doesNotMatch(files, /shared-two/);
+});
+
+test('does not publish stale main checkouts or dirty working trees', (t) => {
+  const { root, remote, checkout } = publishingFixture(t);
+  const stale = checkout();
+  writeFileSync(join(root, 'README.md'), '# New source snapshot\n');
+  git(root, 'add', '--all');
+  git(root, 'commit', '-m', 'Advance main');
+  git(root, 'push', 'origin', 'main');
+  let result = run(publish, stale);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /newer main/i);
+  assert.equal(git(remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/marketplace'), '');
+
+  const dirty = checkout();
+  writeFileSync(join(dirty, 'uncommitted.txt'), 'Do not publish this');
+  result = run(publish, dirty);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /clean/i);
+  assert.equal(git(remote, 'for-each-ref', '--format=%(refname)', 'refs/heads/marketplace'), '');
+});
+
+test('validates plugin-local skill directories', async (t) => {
+  const setupLocalBundle = (root) => {
+    const manifest = createBundle(root);
+    const localSkills = ['shared-one', 'shared-two'];
+    const pluginRoot = join(root, 'plugins', 'frontend-toolkit');
+    const skillsRoot = join(pluginRoot, 'skills');
+    for (const name of localSkills) {
+      mkdirSync(join(skillsRoot, name), { recursive: true });
+      writeFileSync(join(skillsRoot, name, 'SKILL.md'), `# ${name}\n`);
+    }
+    manifest.skills = localSkills.map((name) => `./skills/${name}`);
+    writeFileSync(join(pluginRoot, '.github', 'plugin.json'), JSON.stringify(manifest));
+    return { manifest, pluginRoot, skillsRoot };
+  };
+
+  await t.test('accepts local skill directories', (t) => {
+    const root = fixture(t);
+    setupLocalBundle(root);
+    const result = run(validate, root);
+    assert.equal(result.status, 0, result.stderr);
+  });
+
+  await t.test('rejects paths that escape the plugin directory', (t) => {
+    const root = fixture(t);
+    const { manifest, pluginRoot } = setupLocalBundle(root);
+    manifest.skills = ['../outside'];
+    writeFileSync(join(pluginRoot, '.github', 'plugin.json'), JSON.stringify(manifest));
+    const result = run(validate, root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /skill/i);
+  });
+
+  await t.test('rejects duplicate local skill paths', (t) => {
+    const root = fixture(t);
+    const { manifest, pluginRoot } = setupLocalBundle(root);
+    manifest.skills = ['./skills/shared-one', './skills/shared-one'];
+    writeFileSync(join(pluginRoot, '.github', 'plugin.json'), JSON.stringify(manifest));
+    const result = run(validate, root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /duplicate/i);
+  });
+
+  await t.test('requires each local skill to contain a non-empty SKILL.md', (t) => {
+    const root = fixture(t);
+    const { pluginRoot } = setupLocalBundle(root);
+    rmSync(join(pluginRoot, 'skills', 'shared-two', 'SKILL.md'));
+    const result = run(validate, root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /shared-two.*SKILL\.md/);
+  });
+
+  await t.test('rejects local skill directories that are symlinks', (t) => {
+    const root = fixture(t);
+    const { manifest, pluginRoot, skillsRoot } = setupLocalBundle(root);
+    const linkPath = join(skillsRoot, 'local-link');
+    try {
+      symlinkSync(join(skillsRoot, 'shared-one'), linkPath, 'junction');
+    } catch (error) {
+      t.skip(`Directory symlinks are unavailable: ${error.message}`);
+      return;
+    }
+    manifest.skills = ['./skills/local-link'];
+    writeFileSync(join(pluginRoot, '.github', 'plugin.json'), JSON.stringify(manifest));
+    const result = run(validate, root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /symbolic link|skill/i);
+  });
 });
 
 test('scaffolds a regular plugin alongside a shared-skill bundle', (t) => {
