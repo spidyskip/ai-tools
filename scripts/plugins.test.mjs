@@ -43,6 +43,33 @@ function createPlugin(root) {
   assert.equal(result.status, 0, result.stderr);
 }
 
+function createBundle(root) {
+  const manifest = {
+    name: 'frontend-toolkit',
+    description: 'Shared frontend skills.',
+    version: '0.1.0',
+    skills: ['../../skills/shared-one', '../../skills/shared-two'],
+  };
+  const pluginRoot = join(root, 'plugins', 'frontend-toolkit');
+  mkdirSync(join(pluginRoot, '.github'), { recursive: true });
+  writeFileSync(join(pluginRoot, '.github', 'plugin.json'), JSON.stringify(manifest));
+  writeFileSync(join(pluginRoot, 'README.md'), '# Frontend toolkit\n');
+  for (const name of ['shared-one', 'shared-two']) {
+    mkdirSync(join(root, 'skills', name), { recursive: true });
+    writeFileSync(join(root, 'skills', name, 'SKILL.md'),
+      `---\nname: ${name}\ndescription: A shared skill.\n---\n\nUse the shared skill.\n`);
+  }
+  const data = catalog(root);
+  data.plugins.push({
+    name: manifest.name,
+    description: manifest.description,
+    version: manifest.version,
+    source: './plugins/frontend-toolkit',
+  });
+  saveCatalog(root, data);
+  return manifest;
+}
+
 test('scaffolds a usable template, registers it, and preserves existing content', (t) => {
   const root = fixture(t);
   createPlugin(root);
@@ -174,4 +201,74 @@ test('reports malformed catalog data explicitly and does not scaffold', (t) => {
     assert.ok(result.stderr.trim());
     assert.equal(readFileSync(join(root, '.github', 'plugin', 'marketplace.json'), 'utf8'), data);
   }
+});
+
+test('validates a plugin bundle referencing repository skills without requiring copies', (t) => {
+  const root = fixture(t);
+  createBundle(root);
+  mkdirSync(join(root, 'skills', 'unselected'));
+  const result = run(validate, root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(catalog(root).plugins.map((plugin) => plugin.source), ['./plugins/frontend-toolkit']);
+});
+
+test('scaffolds a regular plugin alongside a shared-skill bundle', (t) => {
+  const root = fixture(t);
+  createBundle(root);
+  createPlugin(root);
+  assert.equal(catalog(root).plugins.length, 2);
+  const result = run(validate, root);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('requires a shared-skill bundle to be registered and match catalog metadata', (t) => {
+  const root = fixture(t);
+  createBundle(root);
+  const data = catalog(root);
+  saveCatalog(root, { ...data, plugins: [] });
+  let result = run(validate, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /not registered/i);
+  saveCatalog(root, {
+    ...data,
+    plugins: [{ ...data.plugins[0], version: '9.0.0' }],
+  });
+  result = run(validate, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /version/i);
+});
+
+test('detects missing referenced skills', (t) => {
+  const root = fixture(t);
+  createBundle(root);
+  rmSync(join(root, 'skills', 'shared-two', 'SKILL.md'));
+  const result = run(validate, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /shared-two.*SKILL\.md/);
+});
+
+test('rejects invalid bundle skill references and incompatible manifest formats', async (t) => {
+  for (const skills of [[], null, './skills/shared-one', ['../outside'], ['./skills/../outside'],
+    ['C:\\outside'], ['../../skills/shared-one', '../../skills/shared-one']]) {
+    await t.test(JSON.stringify(skills), (t) => {
+      const root = fixture(t);
+      const manifest = createBundle(root);
+      writeFileSync(join(root, 'plugins', 'frontend-toolkit', '.github', 'plugin.json'),
+        JSON.stringify({ ...manifest, skills }));
+      const result = run(validate, root);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /skill/i);
+    });
+  }
+  await t.test('Agent Plugins schema does not support custom skill paths', (t) => {
+    const root = fixture(t);
+    const manifest = createBundle(root);
+    writeFileSync(join(root, 'plugins', 'frontend-toolkit', '.github', 'plugin.json'), JSON.stringify({
+      ...manifest,
+      $schema: 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json',
+    }));
+    const result = run(validate, root);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /\$schema|Copilot/);
+  });
 });

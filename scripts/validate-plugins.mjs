@@ -1,4 +1,4 @@
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -19,6 +19,50 @@ function requireText(path) {
 function requireField(object, field, context) {
   if (typeof object?.[field] !== 'string' || !object[field].trim()) {
     throw new Error(`${context}: ${field} must be a non-empty string.`);
+  }
+}
+
+function validateManifest(pluginRoot, entry, manifestPath) {
+  const manifest = JSON.parse(requireText(manifestPath));
+  for (const field of ['name', 'description', 'version']) {
+    requireField(manifest, field, manifestPath);
+  }
+  if (manifest.name !== entry.name) {
+    throw new Error(`${manifestPath}: name must match marketplace name ${entry.name}.`);
+  }
+  for (const field of ['description', 'version']) {
+    if (entry[field] !== manifest[field]) {
+      throw new Error(`${entry.name}: marketplace ${field} must match plugin.json.`);
+    }
+  }
+  requireText(join(pluginRoot, 'README.md'));
+  return manifest;
+}
+
+function validateSharedSkills(root, pluginRoot, entry, manifest) {
+  if (manifest.$schema !== undefined) {
+    throw new Error(`${entry.name}: custom skill paths require a Copilot-format manifest without $schema.`);
+  }
+  if (!Array.isArray(manifest.skills) || manifest.skills.length === 0) {
+    throw new Error(`${entry.name}: skills must be a non-empty array of skill directory paths.`);
+  }
+  if (!lstatSync(join(root, 'skills')).isDirectory()) {
+    throw new Error(`${entry.name}: skills/ must be a directory, not a symbolic link or file.`);
+  }
+  const seen = new Set();
+  for (const skillPath of manifest.skills) {
+    if (typeof skillPath !== 'string' || !/^\.\.\/\.\.\/skills\/[A-Za-z0-9][A-Za-z0-9_-]*$/.test(skillPath)) {
+      throw new Error(`${entry.name}: each skill path must use ../../skills/<name> relative to the plugin root.`);
+    }
+    const directory = join(pluginRoot, skillPath);
+    if (seen.has(directory)) {
+      throw new Error(`${entry.name}: duplicate skill path ${skillPath}.`);
+    }
+    if (!lstatSync(directory).isDirectory()) {
+      throw new Error(`${entry.name}: ${skillPath} must be a directory, not a symbolic link or file.`);
+    }
+    requireText(join(directory, 'SKILL.md'));
+    seen.add(directory);
   }
 }
 
@@ -65,23 +109,19 @@ export function validateMarketplace(root = process.cwd()) {
       throw new Error(`${name} is not registered in marketplace.json.`);
     }
     const pluginRoot = join(pluginsRoot, name);
-    const manifestPath = join(pluginRoot, 'plugin.json');
-    const manifest = JSON.parse(requireText(manifestPath));
-    for (const field of ['$schema', 'name', 'description', 'version']) {
-      requireField(manifest, field, manifestPath);
+    const sharedManifestPath = join(pluginRoot, '.github', 'plugin.json');
+    const usesSharedSkills = existsSync(sharedManifestPath);
+    const manifestPath = usesSharedSkills ? sharedManifestPath : join(pluginRoot, 'plugin.json');
+    const manifest = validateManifest(pluginRoot, entry, manifestPath);
+    if (usesSharedSkills) {
+      validateSharedSkills(root, pluginRoot, entry, manifest);
+      found.add(name);
+      continue;
     }
+    requireField(manifest, '$schema', manifestPath);
     if (manifest.$schema !== 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json') {
       throw new Error(`${manifestPath}: $schema must target Agent Plugins 1.0.0.`);
     }
-    if (manifest.name !== name) {
-      throw new Error(`${manifestPath}: name must match directory and marketplace name ${name}.`);
-    }
-    for (const field of ['description', 'version']) {
-      if (entry[field] !== manifest[field]) {
-        throw new Error(`${name}: marketplace ${field} must match plugin.json.`);
-      }
-    }
-    requireText(join(pluginRoot, 'README.md'));
     const skillsRoot = join(pluginRoot, 'skills');
     const skills = readdirSync(skillsRoot, { withFileTypes: true });
     if (!skills.some((skill) => skill.isDirectory())) {

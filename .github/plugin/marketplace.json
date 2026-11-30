@@ -10,5 +10,11 @@
     "pluginRoot": "./plugins"
   },
   "plugins": [
+    {
+      "name": "frontend-toolkit",
+      "description": "Frontend toolkit combining Agentic SEO, Iconify, Impeccable, and Payload skills.",
+      "version": "0.1.0",
+      "source": "./plugins/frontend-toolkit"
+    }
   ]
 }

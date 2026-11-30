@@ -1,0 +1,20 @@
+{
+  "name": "frontend-toolkit",
+  "description": "Frontend toolkit combining Agentic SEO, Iconify, Impeccable, and Payload skills.",
+  "version": "0.1.0",
+  "keywords": [
+    "frontend",
+    "seo",
+    "iconify",
+    "impeccable",
+    "payload",
+    "design",
+    "cms"
+  ],
+  "skills": [
+    "../../skills/Agentic-SEO-Skill",
+    "../../skills/iconify-skill",
+    "../../skills/impeccable",
+    "../../skills/payload"
+  ]
+}
