@@ -26,6 +26,36 @@ function requireField(object, field, context) {
   }
 }
 
+export function isExternalSource(source) {
+  return typeof source === 'object' && source !== null && !Array.isArray(source);
+}
+
+function validateExternalSource(entry) {
+  const source = entry.source;
+  if (source.source === 'github') {
+    if (typeof source.repo !== 'string' || !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source.repo)) {
+      throw new Error(`${entry.name}: github source requires repo in owner/name format.`);
+    }
+  } else if (source.source === 'git-subdir' || source.source === 'url') {
+    if (typeof source.url !== 'string' || !source.url.trim()) {
+      throw new Error(`${entry.name}: ${source.source} source requires a non-empty url.`);
+    }
+    if (source.source === 'git-subdir' && (typeof source.path !== 'string' || !source.path.trim())) {
+      throw new Error(`${entry.name}: git-subdir source requires a non-empty path.`);
+    }
+  } else {
+    throw new Error(`${entry.name}: external source type must be github, git-subdir, or url.`);
+  }
+  for (const field of ['path', 'ref']) {
+    if (source[field] !== undefined && (typeof source[field] !== 'string' || !source[field].trim())) {
+      throw new Error(`${entry.name}: external source ${field} must be a non-empty string when provided.`);
+    }
+  }
+  if (source.sha !== undefined && !/^[0-9a-f]{40}$/.test(source.sha)) {
+    throw new Error(`${entry.name}: external source sha must be a full 40-character commit hash.`);
+  }
+}
+
 function validateManifest(pluginRoot, entry, manifestPath) {
   const manifest = JSON.parse(requireText(manifestPath));
   for (const field of ['name', 'description', 'version']) {
@@ -104,6 +134,11 @@ export function validateMarketplace(root = process.cwd(), { sourceSkills = false
     if (registered.has(entry.name)) {
       throw new Error(`Duplicate plugin name: ${entry.name}.`);
     }
+    if (isExternalSource(entry.source)) {
+      validateExternalSource(entry);
+      registered.set(entry.name, entry);
+      continue;
+    }
     const expectedSource = getPluginSource(catalog, entry.name);
     if (entry.source !== expectedSource && entry.source !== expectedSource.slice(2)) {
       throw new Error(`${entry.name}: source must be ${expectedSource} for the configured metadata.pluginRoot.`);
@@ -128,6 +163,9 @@ export function validateMarketplace(root = process.cwd(), { sourceSkills = false
     const entry = registered.get(name);
     if (!entry) {
       throw new Error(`${name} is not registered in marketplace.json.`);
+    }
+    if (isExternalSource(entry.source)) {
+      throw new Error(`${name}: external plugins must not have a plugins/${name} directory.`);
     }
     const pluginRoot = join(pluginsRoot, name);
     const sharedManifestPath = join(pluginRoot, '.github', 'plugin.json');
@@ -160,7 +198,7 @@ export function validateMarketplace(root = process.cwd(), { sourceSkills = false
   }
 
   for (const name of registered.keys()) {
-    if (!found.has(name)) {
+    if (!found.has(name) && !isExternalSource(registered.get(name).source)) {
       throw new Error(`${name}: registered plugin directory is missing from plugins/.`);
     }
   }

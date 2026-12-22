@@ -10,6 +10,8 @@ PowerShell and Git Bash. Git Bash strips unquoted backslashes.
 | Plugin | Version | Features | Included skills |
 | --- | --- | --- | --- |
 | [frontend-toolkit](plugins/frontend-toolkit/README.md) | 0.1.0 | Frontend design, icons, SEO, and Payload CMS workflows | [Agentic SEO](skills/Agentic-SEO-Skill/SKILL.md), [Iconify](skills/iconify-skill/SKILL.md), [Impeccable](skills/impeccable/SKILL.md), [Payload](skills/payload/SKILL.md) |
+| [impeccable](https://github.com/pbakaus/impeccable) | 4.13.20 | External: design fluency with 24 commands and anti-pattern detection | [upstream skills](https://github.com/pbakaus/impeccable/tree/main/plugin/skills) |
+| [superpowers](https://github.com/obra/superpowers) | 7.1.0 | External: TDD, debugging, collaboration patterns, and proven techniques | [upstream skills](https://github.com/obra/superpowers/tree/main/skills) |
 
 Keep one row per plugin, updating its version, features, and skills as the
 marketplace changes.
@@ -167,6 +169,43 @@ or to the repository root otherwise.
 Edit the generated manifest, README, and example skill. Keep the plugin's
 description and version synchronized with its marketplace entry.
 
+## Add an external plugin
+
+External plugins live in their own GitHub repositories and are referenced from
+[marketplace.json](.github/plugin/marketplace.json) with an object `source`.
+They have no directory under `plugins/`, and the publishing workflow does not
+copy or bundle their files; clients fetch them directly from the source
+repository at install time.
+
+Add an entry to the `plugins` array:
+
+```json
+{
+  "name": "superpowers",
+  "description": "Core skills library: TDD, debugging, collaboration patterns.",
+  "version": "7.1.0",
+  "source": { "source": "github", "repo": "obra/superpowers" }
+}
+```
+
+When the plugin is a subdirectory of its repository, add a `path`:
+
+```json
+{
+  "name": "impeccable",
+  "description": "Design fluency for frontend development.",
+  "version": "4.13.20",
+  "source": { "source": "github", "repo": "pbakaus/impeccable", "path": "plugin" }
+}
+```
+
+Supported external source types are `github` (`repo` in `owner/name` form,
+optional `path`, `ref`, and `sha`), `git-subdir` (`url` and `path`), and `url`
+(a git URL ending in `.git`). Pin `sha` to a full 40-character commit hash for
+reproducible installs. Keep `name`, `description`, and `version` synchronized
+with the upstream `plugin.json` so the catalog stays accurate. Validation
+rejects an external entry that also has a local `plugins/<name>` directory.
+
 ## Validate
 
 ```powershell
@@ -177,6 +216,9 @@ Checks this repository's template convention:
 
 - Valid marketplace JSON with a name, owner name, and plugins array.
 - Every directory directly under `plugins/` is registered exactly once.
+- External entries use a supported object `source` (`github`, `git-subdir`,
+  or `url`) with the required fields, and have no local `plugins/<name>`
+  directory.
 - Plugin sources are relative to `metadata.pluginRoot` when configured,
   or to the repository root otherwise. Each must resolve to `plugins/<name>`.
 - Each plugin has a manifest with non-empty name, description, and

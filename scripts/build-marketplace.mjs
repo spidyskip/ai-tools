@@ -1,7 +1,7 @@
 import { cpSync, existsSync, lstatSync, readFileSync, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { validateMarketplace } from './validate-plugins.mjs';
+import { isExternalSource, validateMarketplace } from './validate-plugins.mjs';
 
 function checkSkillFiles(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -22,6 +22,9 @@ export function buildMarketplace(root = process.cwd()) {
   const catalog = validateMarketplace(root, { sourceSkills: true });
   const copies = [];
   for (const plugin of catalog.plugins) {
+    if (isExternalSource(plugin.source)) {
+      continue;
+    }
     const pluginRoot = join(root, 'plugins', plugin.name);
     const sourcePath = join(pluginRoot, '.github', 'plugin.json');
     const manifestPath = existsSync(sourcePath) ? sourcePath : join(pluginRoot, 'plugin.json');
