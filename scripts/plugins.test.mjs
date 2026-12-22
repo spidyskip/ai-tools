@@ -200,12 +200,65 @@ test('rejects duplicate names and unsafe or mismatching sources', (t) => {
   let result = run(validate, root);
   assert.equal(result.status, 1);
   assert.match(result.stderr, /duplicate/i);
-  for (const source of ['../outside', './plugins/other', { source: 'github', repo: 'owner/repo' }]) {
+  for (const source of ['../outside', './plugins/other']) {
     saveCatalog(root, { ...data, plugins: [{ ...data.plugins[0], source }] });
     result = run(validate, root);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /source/i);
   }
+  saveCatalog(root, { ...data, plugins: [{ ...data.plugins[0],
+    source: { source: 'github', repo: 'owner/repo' } }] });
+  result = run(validate, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /external plugins must not have a plugins\/my-tools directory/i);
+});
+
+test('validates external plugin sources without local directories', (t) => {
+  const root = fixture(t);
+  const data = catalog(root);
+  data.plugins.push({
+    name: 'external-tool',
+    description: 'An external plugin.',
+    version: '1.0.0',
+    source: { source: 'github', repo: 'owner/external-tool', path: 'plugin' },
+  });
+  saveCatalog(root, data);
+  let result = run(validate, root);
+  assert.equal(result.status, 0, result.stderr);
+  result = run(validate, root, '--source');
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test('rejects invalid external plugin sources', async (t) => {
+  const cases = [
+    { source: 'github', path: 'plugin' },
+    { source: 'github', repo: 'owner' },
+    { source: 'github', repo: 'owner/repo', sha: 'abc123' },
+    { source: 'git-subdir', url: 'https://github.com/owner/repo.git' },
+    { source: 'npm', package: 'external-tool' },
+  ];
+  for (const source of cases) {
+    await t.test(JSON.stringify(source), (t) => {
+      const root = fixture(t);
+      const data = catalog(root);
+      data.plugins.push({ name: 'external-tool', source });
+      saveCatalog(root, data);
+      const result = run(validate, root);
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /external-tool/);
+    });
+  }
+});
+
+test('rejects an external plugin that also has a local directory', (t) => {
+  const root = fixture(t);
+  createPlugin(root);
+  const data = catalog(root);
+  data.plugins[0].source = { source: 'github', repo: 'owner/my-tools' };
+  saveCatalog(root, data);
+  const result = run(validate, root);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /external plugins must not have a plugins\/my-tools directory/i);
 });
 
 test('detects missing template files', async (t) => {
@@ -502,6 +555,24 @@ test('validates plugin-local skill directories', async (t) => {
     assert.equal(result.status, 1);
     assert.match(result.stderr, /symbolic link|skill/i);
   });
+});
+
+test('builds local bundles while leaving external plugins unfetched', (t) => {
+  const root = fixture(t);
+  createDeclaredBundle(root);
+  const data = catalog(root);
+  data.plugins.push({
+    name: 'external-tool',
+    description: 'An external plugin.',
+    version: '1.0.0',
+    source: { source: 'github', repo: 'owner/external-tool' },
+  });
+  saveCatalog(root, data);
+  const result = run(build, root);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(existsSync(join(root, 'plugins', 'external-tool')), false);
+  assert.equal(existsSync(join(root, 'plugins', 'frontend-toolkit', 'skills', 'shared-one', 'SKILL.md')), true);
+  assert.equal(run(validate, root).status, 0);
 });
 
 test('scaffolds a regular plugin alongside a shared-skill bundle', (t) => {
